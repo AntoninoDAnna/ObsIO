@@ -65,7 +65,7 @@ function __find_prop(pdx::Int64,props::Vector{Propagator},prop_maps::Vector{Int6
 end
 
 resolve_seq_prop(p1::Int64,p2::Int64,props::Vector{Propagator}, prop_maps::Vector{Int64}) =
-   (__find_prop(p1,props,prop_maps)..., __find_prop(p2,props,prop_maps)...)
+   (__find_prop(p1,props,prop_maps)..., reverse(__find_prop(p2,props,prop_maps))...)
 
 
 function update_propagators_tuple(props::NTuple{2,Propagator},
@@ -75,21 +75,19 @@ function update_propagators_tuple(props::NTuple{2,Propagator},
                                 gsmearing = gsmear[1],gamma = types[1]),
                 snk = __update__(p1.snk,x0=missing, qsmearing = qsmear[2],
                              gsmearing = gsmear[2],gamma = types[2]))
-    p2 = __update__(p2,src = p1.snk)
-    p2 = __update__(p2,snk = p1.src)
+    p2 = __update__(p2,src = p1.snk, snk = p1.src)
     return (p1,p2)
 end
 
 function update_propagators_tuple(props::NTuple{3,Propagator},
                                   x0, types,qsmear,gsmear)
     p1,p2,p3 = props # p3 is the sequential propagator
-
+    p3.seq_prop || error("3-pt: propagators in the wrong order ")
     p1 = __update__(p1,src = __update__(p1.src,x0=x0,qsmearing=qsmear[1],
                                 gsmearing = gsmear[1],gamma = types[1]),
-                snk = __update__(p1.snk,x0=missing,qsmearing=qsmear[2],
-                             gsmearing = gsmear[2],gamma = types[2]))
-    p2 = __update__(p2,src = p1.src)
-    p2 = __update__(p2,snk = p3.src)
+                    snk = __update__(p1.snk,x0=missing,qsmearing=qsmear[2],
+                                     gsmearing = gsmear[2],gamma = types[2]))
+    p2 = __update__(p2,src = p1.src,snk = p3.src)
     p3 = __update__(p3,snk = p1.snk)
     return (p1,p2,p3)
 end
