@@ -28,22 +28,6 @@ function __read_GlobalHeader(file)::GlobalHeader
 end
 
 @doc raw"""
-     __read_legacy_CorrHeader!(ch::AbstractVector{CorrHeader},file)
-
-update `ch` with `CorrHeader` object. It assume `file` is already open and in the correct state and that it is a "legacy" file
-See also [`CorrHeader`](@ref)
-"""
-function __read_legacy_CorrHeader!(ch::AbstractVector{CorrHeader},file)::Nothing
-    aux_f = zeros(Float64, 4)
-    aux_i = zeros(Int32, 4)
-    @inbounds for k in eachindex(ch)
-        read!(file, aux_f)
-        read!(file, aux_i)
-        ch[k] = CorrHeader(aux_f, aux_i)
-    end
-end
-
-@doc raw"""
      __read_Qsmearing(file)
 
 Return a `Smearing{QuarkSmearing.Type}` with the information stored in `file`. `file` is assumed to be in the correct state
@@ -99,16 +83,16 @@ function __read_CorrHeader!(ch::AbstractVector{CorrHeader},file)::Nothing
 end
 
 @doc raw"""
-     read_CorrHeader(path::String; legacy::Bool=false)::Vector{CorrHeader}
+     read_CorrHeader(path::String)::Vector{CorrHeader}
 
 Safely read the correlators header in `path`, a meson.dat file.
 See also [`CorrHeader`](@ref)
 """
-function read_CorrHeader(path::String; legacy::Bool=false)::Vector{CorrHeader}
+function read_CorrHeader(path::String)::Vector{CorrHeader}
     data = open(path, "r")
     gh = __read_GlobalHeader(data)
     a = Vector{CorrHeader}(undef, gh.ncorr)
-    legacy ? __read_legacy_CorrHeader!(a,data) : __read_CorrHeader!(a,data)
+    __read_CorrHeader!(a,data)
     close(data)
     return a
 end
@@ -151,18 +135,26 @@ function __find_match(ch::AbstractArray{CorrHeader},gamma::NTuple{2,Gamma}...)
 end
 
 @doc raw"""
-     __read_mesons(path,gh::GloabalHeader,ch::AbstractVector{CorrHeader},requested::AbstractVector{Int64}; nnoise_truc = nothing, legacy = false, id, correction = false)::Vector{CorrData}
+     __read_mesons(path,gh::GlobalHeader,ch::AbstractVector{CorrHeader},match::AbstractVector{Int64}; id, nnoise_trunc = nothing, correction = false, nconf = 0, check_all = false)::Vector{CorrData}
 
-Reads a meson.dat file, given a `gh`,`ch` and a vector of indices such that `ch[requested]` are the requested correlators.
-The keyword parameter `id` is expected. If `correction` is `true` then the meson file is expected to contains correction data for a Truncated Solver Method.
+Reads a meson.dat file, given `gh`, `ch` and a vector of indices such that `ch[match]` are the requested correlators.
+The keyword parameter `id` is expected.
 
+If `correction` is `true` then the meson file is expected to contain correction data for a Truncated Solver Method:
+the first half of the correlators in the file are the exact ones and the second half the corresponding sloppy ones.
+The routine returns, for each requested pair, the difference exact - sloppy, labelled with the header of the exact correlator.
+The correction is meant to be combined later with the sloppy data read with `correction = false`.
+
+`nconf` is the number of configurations to keep (`0` keeps all of them).
+
+`check_all` toggles a verbose check of all the read input.
 """
 function __read_mesons(path,gh,ch,match;
                        nnoise_trunc=nothing,
-                       legacy::Bool=false,
                        id::String,
                        correction::Bool = false,
-                       nconf::Int64 = 0)
+                       nconf::Int64 = 0,
+                       check_all::Bool = false)
     ncorr = gh.ncorr
     tvals = gh.tvals
     nnoise = gh.nnoise
@@ -226,47 +218,49 @@ function get_id(path,id)
 end
 
 @doc raw"""
-     read_mesons(path::String,gsrc::Gamma=None,gsrc::Gamma=None; id=nothing, legacy::Bool = false, nnoise_trunc = nothing,correction::Bool=false, nconf::Int64=0)::Vector{CorrData}
-     read_mesons(path::String,gamma::NTuple{2,Gamma}...; id=nothing, legacy::Bool = false, nnoise_trunc = nothing,correction::Bool=false,nconf::Int64=0)::Vector{CorrData}
-     read_mesons(path::AbstractVector{String}, p...;nconf::Vector{Int64} = zeros(Int64, length(path)),k... )::Vector{CorrData}
+     read_mesons(path::String,gsrc::Gamma=None,gsnk::Gamma=None; id=nothing, nnoise_trunc = nothing,correction::Bool=false, nconf::Int64=0, check_all::Bool=false)::Vector{CorrData}
+     read_mesons(path::String,gamma::NTuple{2,Gamma}...; id=nothing, nnoise_trunc = nothing,correction::Bool=false,nconf::Int64=0, check_all::Bool=false)::Vector{CorrData}
+     read_mesons(path::AbstractVector{String}, p...;nconf::Vector{Int64} = zeros(Int64, length(path)),k... )::Vector{Vector{CorrData}}
 
-It reads the correlators saved in a meson.dat file. It returns a `Vector{CorrData}`. The gamma structures at source and/or sink either by specifying
-`gsrc` and `gsnk` or by givin a list of `Tuple` as `(gsrc,gsnk)` couple. `legacy::Bool` must be set to true if the data file is a legacy file,
+It reads the correlators saved in a meson.dat file. It returns a `Vector{CorrData}`. The gamma structures at source and/or sink are selected either by specifying
+`gsrc` and `gsnk` or by giving a list of `Tuple` as `(gsrc,gsnk)` couple.
 `nnoise_trunc` expect and `Integer` number that indicate the number of noise sources that are requested. `nconf` indicate the number of configurations to keep. If zero or larger then the actual number of configurations, keeps all the configurations otherwise keeps `nconf` configurations.
+If `correction` is `true`, the file is read as a Truncated Solver Method correction file and the difference exact - sloppy is returned (see [`__read_mesons`](@ref)).
+`check_all` toggles a verbose check of all the read input.
 """
 function read_mesons(path::String,
                      gsrc::Gamma = None,
                      gsnk::Gamma = None;
                      id = nothing,
-                     legacy::Bool = false,
                      nnoise_trunc = nothing,
                      correction::Bool=false,
-                     nconf::Int64 = 0 )::Vector{CorrData}
+                     nconf::Int64 = 0,
+                     check_all::Bool = false)::Vector{CorrData}
     id = get_id(path,id)
     gh = read_GlobalHeader(path)
-    c_header = read_CorrHeader(path, legacy=legacy)
+    c_header = read_CorrHeader(path)
     corr_match = __find_match(c_header,gsrc,gsnk)
     return  __read_mesons(path,gh,c_header,corr_match,
                           nnoise_trunc = nnoise_trunc,
-                          legacy=legacy,id=id,correction=correction,
-                          nconf=nconf)
+                          id=id,correction=correction,
+                          nconf=nconf, check_all=check_all)
 end
 
 function read_mesons(path::String,
                      gamma::NTuple{2,Gamma}...;
                      id = nothing,
-                     legacy = false,
                      nnoise_trunc = nothing,
                      correction::Bool=false,
-                     nconf::Int64 = 0)::Vector{CorrData}
+                     nconf::Int64 = 0,
+                     check_all::Bool = false)::Vector{CorrData}
     id = get_id(path,id)
     g_header = read_GlobalHeader(path)
-    c_header = read_CorrHeader(path, legacy=legacy)
+    c_header = read_CorrHeader(path)
     corr_match = __find_match(c_header,gamma...)
     return __read_mesons(path,g_header,c_header,corr_match,
                          nnoise_trunc = nnoise_trunc,
-                         legacy=legacy,id=id,correction=false,
-                         nconf = nconf)
+                         id=id,correction=correction,
+                         nconf = nconf, check_all=check_all)
 end
 
 function read_mesons(path::AbstractVector{String}, p...;
@@ -287,29 +281,45 @@ function read_mesons(path::AbstractVector{String}, p...;
 end
 
 @doc raw"""
-     read_meson_by_chunk(path::Vector{String},gamma...;nconf = length(path),id=nothing,legacy=false, nnoise_trunc=nothing,correction::Bool=false)::Vector{CorrData}
+     read_mesons_by_chunk(path::Vector{String},gamma...; nconf::Int64 = 0, id=nothing, nnoise_trunc=nothing, correction::Bool=false, check_all::Bool=false)::Vector{CorrData}
+     read_mesons_by_chunk(path::Vector{Vector{String}},gamma...; nconf::Vector{Int64} = zeros(Int64,length(path)), k...)::Vector{Vector{CorrData}}
 
-It reads the meson files in `path` and combined them. Accept the same parameters as `read_meson`. `nconf` specify the total number of configuration expected.
+It reads the meson files in `path` and combines them. It accepts the same parameters as [`read_mesons`](@ref).
+If no gamma structure is given, all the correlators are read, as with `gamma = (None, None)`.
+`nconf` is passed down to the reading of every chunk: each chunk keeps at most `nconf` configurations (`0` keeps all of them).
+The headers are taken from the first chunk. If `check_all` is `true`, the global and correlator headers of every chunk are checked against the ones of the first chunk.
 """
 function read_mesons_by_chunk(path::Vector{String},gamma...;
-                              nconf = length(path),
-                              id=nothing, legacy=false, nnoise_trunc=nothing,correction = false)#::Vector{CorrData}
+                              nconf::Int64 = 0,
+                              id=nothing, nnoise_trunc=nothing,
+                              correction::Bool = false,
+                              check_all::Bool = false)#::Vector{CorrData}
+    gamma = isempty(gamma) ? (None,None) : gamma
     id = get_id(path[1],id)
     gh = read_GlobalHeader(path[1])
     ch = read_CorrHeader(path[1])
+    if check_all
+        for p in path[2:end]
+            read_GlobalHeader(p) == gh ||
+                error("[read_mesons_by_chunk] global header of $(p) differs from the one of $(path[1])")
+            read_CorrHeader(p) == ch ||
+                error("[read_mesons_by_chunk] correlator headers of $(p) differ from the ones of $(path[1])")
+        end
+    end
     match = __find_match(ch,gamma...)
-    Ncorr = length(match)
-    res = [CorrData(ch[m],gh.tvals,id) for m in match]
+    N = correction ? div(length(match),2) : length(match)
+    res = [CorrData(ch[match[i]],gh.tvals,id) for i in 1:N]
     for p in path
-        _r = __read_mesons(p,gh,ch,match,id=id,legacy=legacy,
-                            nnoise_trunc=nnoise_trunc, correction=correction)
+        _r = __read_mesons(p,gh,ch,match,id=id,
+                           nnoise_trunc=nnoise_trunc, correction=correction,
+                           nconf=nconf, check_all=check_all)
         concat_data!.(res,_r)
     end
     return res
 end
 
 function read_mesons_by_chunk(path::Vector{Vector{String}},gamma...;
-                              nconf = length.(path), k...)
+                              nconf::Vector{Int64} = zeros(Int64,length(path)), k...)
     res = [read_mesons_by_chunk(p,gamma..., nconf=n; k...)
            for (p,n) in zip(path,nconf)]
     nrep = length(res)

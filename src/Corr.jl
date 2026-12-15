@@ -278,19 +278,6 @@ mutable struct CorrHeader
         a.dsize = a.is_real ? 8 : 16
         return a
     end
-    function CorrHeader(aux_f::Vector{Float64}, aux_i::Vector{Int32})
-        a = new()
-        a.k  = (aux_f[1],aux_f[2])
-        a.mu = (aux_f[3],aux_f[4])
-        a.dp = (0.0,0.0)
-        a.type = Gamma.((aux_i[1],aux_i[2]))
-        a.x0 = aux_i[3]
-        a.is_real = aux_i[4]==1
-        a.theta= [zeros(3),zeros(3)]
-        a.hsize = 8*12 + 4*8 #without smearing parameters niter, neps
-        a.dsize = 16 - 8* a.is_real
-        return a
-    end
     CorrHeader() = new((0.,0.,), (0.,0.), (0.,0.,), [[0.,0]],
                        ntuple(x->Smearing(QuarkSmearing.None),2),
                        ntuple(x->Smearing(GluonicSmearing.None),2),
