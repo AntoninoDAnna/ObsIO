@@ -165,6 +165,12 @@ function __read_mesons(path,gh,ch,match;
         div(fsize - gh.hsize - sum(c.hsize for c in ch), datsize)
     end
     nconf = nconf == 0 ? ncfg : min(nconf,ncfg)
+    if correction
+        half = div(ncorr,2)
+        nfirst = count(<=(half), match)
+        (iseven(ncorr) && 2*nfirst == length(match)) ||
+            error("[read_mesons] correction=true needs an even number of correlators in the file and the same number of requested correlators in each half of it. Found ncorr=$(ncorr), $(nfirst) requested in the first half and $(length(match)-nfirst) in the second half")
+    end
     N = correction ? div(length(match),2) : length(match)
     data_re = zeros(N, ncfg, tvals)
     data_im = zeros(N, ncfg, tvals)
@@ -175,8 +181,12 @@ function __read_mesons(path,gh,ch,match;
         seek(data, gh.hsize + sum(c.hsize for c in ch))
         @inbounds for icfg = 1:ncfg
             vcfg[icfg] = read(data, Int32)
-            c,sgn=1,+1 ## if correction, at div(ncorr,2) it changes to -
+            c,sgn=1,+1
             @inbounds for k = 1:ncorr
+                ## if correction, the second half of the file holds the sloppy correlators: they are subtracted from the exact ones
+                if correction && k == div(ncorr,2)+1
+                    c,sgn = 1,-1
+                end
                 if !(k in match)
                     seek(data, position(data)  + ch[k].dsize*tvals*nnoise)
                     continue
@@ -193,11 +203,7 @@ function __read_mesons(path,gh,ch,match;
                     data_re[c, icfg, :] .+= sgn*tmp2[1, 1, :]
                     data_im[c, icfg, :] .+= sgn*tmp2[2, 1, :]
                 end
-                if k==div(ncorr,2)
-                    c,sgn = 1,-1
-                else
-                    c+=1
-                end
+                c+=1
             end
         end
     end
@@ -506,7 +512,7 @@ function corr_obs_TSM(scdata::CorrData,
     if scdata.header != ccdata.header # Base.:(==) and Base.:(!=) are redifined in juobs_types.jl
         error("Error: scdata header != ccdata header")
     end
-    skip_check || _check_compatability(scdata,corr) || error("CorrData and Corr are incompatible")
+    skip_check || _check_compatability(scdata,scorr) || error("CorrData and Corr are incompatible")
     id = getfield(scdata, :id)
     vcfg_sl   = getfield(scdata, :vcfg)
     vcfg_corr = getfield(ccdata, :vcfg)
@@ -560,7 +566,7 @@ function corr_obs_TSM(scdata::AbstractVector{CorrData},
     if !all(id .== id[1])
         error("IDs are not equal")
     end
-    skip_check || all(_check_compatability(cd,corr) for c in scdata) || error("CorrData and Corr are incompatible")
+    skip_check || all(_check_compatability(cd,scorr) for cd in scdata) || error("CorrData and Corr are incompatible")
     vcfg_sl      = getfield.(scdata, :vcfg)
     replica_sl   = isnothing(replica_sl) ? Int64.(maximum.(vcfg_sl)) : replica_sl
     vcfg_corr    = getfield.(ccdata, :vcfg)
