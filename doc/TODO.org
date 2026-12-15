@@ -1,0 +1,54 @@
+#+TITLE: ObsIO TODO
+
+Open issues found while comparing the meson.dat readers of ObsIO with the ones of juobs.
+
+* TODO [D7] =nconf= in =__read_mesons= truncates the data but not =vcfg=
+  =CorrData(ch[cm], vcfg, data_re[c, 1:nconf, :], ...)= keeps the full
+  =vcfg=: with =nconf < ncfg=, =re_data= / =im_data= have =nconf= rows while
+  =vcfg= has =ncfg= entries. =corr_obs= then uses =vcfg= as =idm= and builds
+  an inconsistent =uwreal=.
+  - This also affects =read_mesons_by_chunk=, which now passes =nconf= down
+    to every chunk: with =nconf > 0= and a chunk longer than =nconf=,
+    =concat_data!= sorts by a =vcfg= longer than the data.
+  - The routine also reads all the =ncfg= configurations in the file and
+    only discards the ones beyond =nconf= at the end. Stop reading after
+    =nconf= configurations.
+
+* TODO [D8] Gluonic smearing: header size and reader use different predicates
+  - =__read_Gsmearing= (=read_meson_files.jl=) reads =niter=, =eps= for every
+    type except =Local=, =Quark3DGradientFlow=, =QuarkGradientFlow=.
+  - =CorrHeader= (=Corr.jl=) adds 12 bytes to =hsize= only for =APE= and
+    =WilsonFlow3D=.
+  They agree for the codes 0-4 written by =mesons=, but not for other values
+  (e.g. =None=). =GluonicSmearing.Type(x)= may also throw on unexpected codes.
+  Use a single predicate for both.
+
+* TODO [O1] Extend the usage of =check_all=
+  =check_all= (verbose check of all the read input) is accepted by
+  =__read_mesons=, every =read_mesons= method and =read_mesons_by_chunk=, but
+  only =read_mesons_by_chunk= uses it (header consistency across chunks).
+  Possible checks:
+  - =ncfg= against the remainder of =(filesize - headers) mod datsize=
+    (truncated last record);
+  - =vcfg= strictly increasing / without duplicates;
+  - noise type, =nnoise=, =tvals= consistent across replicas in the
+    =Vector{String}= method of =read_mesons=;
+  - headers of the sloppy and exact halves of a correction file matching
+    each other (apart from the solver precision).
+
+* TODO [O3] General check of the TSM methods (=corr_obs_TSM=)
+  - =return isnothing(rw) ? (corr, obs1, obs2) : corr, ow1, ow2, W_obs_sl=
+    (both methods) parses as a 4-tuple whose first element is the ternary:
+    with =rw === nothing= it throws =UndefVarError= on =ow1=. In the vector
+    method =W_obs_sl= is never defined. Add parentheses and fix the returned
+    values.
+  - Review the rest of both methods (reweighting of the correction, =idm= /
+    =replica= handling, =W_obs= for sloppy and correction).
+
+* TODO [O4] Smaller points
+  - =get_id= throws a =MethodError= (=nothing[1:4]=) when the file name has
+    no =X000r000= pattern; give an explicit error message.
+  - =ncfg= is not checked against the remainder of the division of the data
+    size by the record size (see O1).
+  - The =Vector{String}= method of =read_mesons= requires
+    =nconf::Vector{Int64}=; passing an =Int= gives a =MethodError=.
