@@ -15,7 +15,7 @@ export Gamma, G0, G1, G2, G3, None, G5, Id, G0G1, G0G2, G0G3, G0G5, G1G2, G1G3, 
 export AbstractCorr, AbstractBC, Open, Periodic, SF, Open_SF, AbstractOpen, AbstractSF, Corr, kappa, mu,theta, src, snk, tso
 export ObsIO_read_uwreal
 export read_input_file
-export read_mesons, read_mesons_by_chunck, corr_obs, read_ms1
+export read_mesons, read_mesons_by_chunk, corr_obs, read_ms1
 export save_data, read_data, write_corr, read_corr
 
 
