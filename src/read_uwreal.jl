@@ -1,11 +1,15 @@
 import ADerrors, BDIO
 
 """
-        ObsIO_read_uwreal(fb,ws::ADerrors.wspace, mapsids::Dict{Int64, Int64},mapstrids::Dict{String,String},mapvrep::Dict{String,Vector{Int64}})
+        ObsIO_read_uwreal(fb,ws::ADerrors.wspace, mapsids::Dict{Int64, Int64},mapstrids::Dict{String,String},mapvrep::Dict{String,Vector{Int64}}; maprepnum::Dict{String,Vector{Int64}} = Dict{String,Vector{Int64}}())
 
 Read a uwreal object from a bdio record. the file must be in the correct record to read the uwreal. The uwreal is added the `ws` workspace. `mapsid` maps the numeric id to a new numeric id. the new id must no exist already in `ws`.
 `mapstrids` maps the string id to a new string id. the new id must not already exists in `ws`. `mapvrep` allows to correct the montecarlo length of a given id. It accept a vector with the new montecarlo lengths, one for `Int64` for each replica. If the new length is larger that what is stored in the bdio, the the montecarlo lengh is extend addign gaps at the end of the montecarlo chain and the delta are rescaled accordingly. If the new length is shorter, a warning is printed and the last configurations are thrown to match the new length.
 
+The keyword `maprepnum` specifies, for each string id (as stored in the bdio record), which replicas of the full ensemble are used by the stored uwreal: `maprepnum[id][k]` is the replica of the full ensemble that the `k`-th replica stored in the bdio record corresponds to.
+It must have one entry for each replica stored in the record, with distinct values. The replicas of the full ensemble that are not listed are added as replicas made only of gaps.
+Since the length of every replica of the full ensemble is needed, `mapvrep[id]` must be given for every `id` in `maprepnum`, and `mapvrep[id][maprepnum[id][k]]` is the new length of the `k`-th stored replica.
+The names of the added replicas are taken from `ws`, if the id already has replica names there, otherwise they are generated as `id_r(j-1)`.
 
 ## example:
 
@@ -21,10 +25,12 @@ ObsIO_read_uwreal(fb); #same ad read
 ##  ObsIO_read_uwreal(fb, Dict(123=>459)); #  read the uwreal and the id 123 get updated to 459
 ##  ObsIO_read_uwreal(fb, Dict("temp"=>"temp1")) # the id  "temp" get updated to "temp1"
 ##  ObsIO_read_uwreal(fb, Dict("temp"=>[1100,400])) # now the replica 1 ha 100 gaps at the end, while the last 100 measurement of replica 2 are thrown
+##  ObsIO_read_uwreal(fb, Dict("temp"=>[800,1000,600]), maprepnum = Dict("temp"=>[2,3])) # the stored replicas become replicas 2 and 3 of a 3-replica ensemble, replica 1 is made only of gaps
 """
 function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
                         mapstrids::Dict{String,String},
-                        mapvrep::Dict{String,Vector{Int64}})
+                        mapvrep::Dict{String,Vector{Int64}};
+                        maprepnum::Dict{String,Vector{Int64}} = Dict{String,Vector{Int64}}())
     mean::Float64 = let
         foo = zeros(Float64,1)
         BDIO.BDIO_read(fb,foo)
@@ -82,7 +88,7 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
         is = 1
         for i in 1:nid
             ie = is + nrep[i] - 1
-            ids_obs[i] = convert(Int64, ids[i]) |> x->get(mapids,x,x)
+            ids_obs[i] = convert(Int64, ids[i]) |> x->get(mapsids,x,x)
             id2str[ids[i]] = ADerrors.get_name_from_id(ids_obs[i], ws)
         end
     else
@@ -102,36 +108,57 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
     end
 
     # at this point we have a complete map of the ids and string ids *inside*
-    # the bdio record, so we can reorganize the data and get update the
-    # varius ids as we wish, keeping in mind that the string id rules.
+    # the bdio record. For each id we build, once, the replica layout we want
+    # in the database:
+    #   newvrep[j] : length of the j-th replica of the new layout
+    #   dst[k]     : replica of the new layout where the k-th stored replica goes
+    # All the following loops read the layout from here.
+    layout = Vector{Tuple{Vector{Int64},Vector{Int64}}}(undef, nid)
+    is = 1
+    for i in 1:nid
+        ie = is + nrep[i] - 1
+        str = id2str[ids[i]]
+        oldvrep = convert(Vector{Int64}, ivrep[is:ie])
+        if haskey(maprepnum, str)
+            haskey(mapvrep, str) ||
+                error("ID: $(str). maprepnum requires mapvrep to know the length of every replica")
+            newvrep = mapvrep[str]
+            dst = maprepnum[str]
+            length(dst) == nrep[i] ||
+                error("ID: $(str). maprepnum has $(length(dst)) entries, but the record has $(nrep[i]) replicas")
+            (allunique(dst) && all(1 .<= dst .<= length(newvrep))) ||
+                error("ID: $(str). invalid maprepnum $(dst) for $(length(newvrep)) replicas")
+        else
+            newvrep = get(mapvrep, str, oldvrep)
+            dst = collect(1:min(nrep[i], length(newvrep)))
+        end
+        layout[i] = (newvrep, dst)
+        is = ie + 1
+    end
+
+    # reorganize the data according to the layout and update the varius ids as
+    # we wish, keeping in mind that the string id rules.
     is = 1
     for i in 1:nid
         ie = is +nrep[i]-1
         str = id2str[ids[i]]
-        newvrep = get(mapvrep,str,convert(Vector{Int64},ivrep[is:ie]))
-        _nrep = min(length(newvrep),nrep[i])
+        newvrep, dst = layout[i]
+        oldvrep = convert(Vector{Int64}, ivrep[is:ie])
+        offo = cumsum([0; oldvrep])
+        offn = cumsum([0; newvrep])
         ndfl = zeros(sum(newvrep))
-        isn = 1
-        iso = 1
-        for irep in 1:_nrep
-            if newvrep[irep] < ivrep[is+irep-1]
-                @warn "ID: $(str), repl $irep. you're throwing data away"
-                ien = isn + newvrep[irep]-1
-                ieo = iso + newvrep[irep]-1
-                ndfl[isn:ien] .= dfl[i][iso:ieo]
-                isn = ien+1
-                iso = iso + ivrep[is+irep-1]
-            else
-                ien = isn+ivrep[is+irep-1]-1
-                ieo = iso+ivrep[is+irep-1]-1
-                ndfl[isn:ien] .= dfl[i][iso:ieo]
-                ndfl .= length(ndfl)/length(dfl[i]).*ndfl
-                isn = isn + newvrep[irep]
-                iso = ieo+1
+        for (k, j) in enumerate(dst)
+            n = min(oldvrep[k], newvrep[j])
+            if n < oldvrep[k]
+                @warn "ID: $(str), repl $k (new repl $j). you're throwing data away"
             end
+            ndfl[offn[j]+1:offn[j]+n] .= dfl[i][offo[k]+1:offo[k]+n]
         end
-        if _nrep< nrep[i]
-            @warn "ID: $(str), throwing away $(nrep[i]-_nrep) replicas"
+        # the stored deltas are rescaled by the number of measurements stored in
+        # the record: rescale them once to the new number of measurements
+        ndfl .*= length(ndfl)/length(dfl[i])
+        if length(dst) < nrep[i]
+            @warn "ID: $(str), throwing away $(nrep[i]-length(dst)) replicas"
         end
         ADerrors.add_DB(ndfl, ids_obs[i], newvrep, ws, true)
         is = ie + 1
@@ -139,67 +166,46 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
 
     # Here not to use ids[i]
     if BDIO.BDIO_eor(fb)
-        is = 1
         for i in 1:nid
-            ie = is + nrep[i] - 1
-            flag = haskey(mapvrep,id2str[ids[i]])
-            _ivrep = flag ? mapvrep[id2str[ids[i]]] : ivrep[is:ie]
-            _nrep = flag  ? length(_ivrep) : nrep[i]
-            v = Vector{String}(undef, _nrep)
-            _nds = flag ? sum(_ivrep) : nds[i]
-            idc = Vector{Int32}(undef, _nds)
-            str = ADerrors.get_name_from_id(convert(Int64, ids[i]), ws)
-            for j in 1:_nrep
-                v[j] = str*"_r"*string(j-1)
-            end
-            iof = 0
-            for j in 1:_nrep
-                for k in 1:_ivrep
-                    idc[k+iof] = convert(Int32, k)
-                end
-                iof = iof + _ivrep[j]
-            end
-            ADerrors.add_repnames(convert(Int64, ids_obs[i]), ws, v, convert(Vector{Int64}, idc))
-            is = ie + 1
+            newvrep, dst = layout[i]
+            str = ADerrors.get_name_from_id(ids_obs[i], ws)
+            v = [str*"_r"*string(j-1) for j in 1:length(newvrep)]
+            ADerrors.add_repnames(ids_obs[i], ws, v, __repidc(newvrep))
         end
-
     else
         is = 1
         for i in 1:nid
             ie = is + nrep[i] - 1
-            flag = haskey(mapvrep,id2str[ids[i]])
-            _ivrep =flag ? mapvrep[id2str[ids[i]]] :  ivrep[is:ie]
-            _nrep = flag ? length(_ivrep) : nrep[i]
-            v = Vector{String}(undef, _nrep)
-            _nds = flag ? sum(_ivrep) : nds[i]
-            idc = Vector{Int32}(undef, nds[i])
+            newvrep, dst = layout[i]
+            oldvrep = convert(Vector{Int64}, ivrep[is:ie])
+            same_layout = (dst == 1:nrep[i]) && (newvrep == oldvrep)
+
             ifoo = zeros(Int32,1)
             BDIO.BDIO_read(fb, ifoo)
             has_newname = ifoo[1] != ids_obs[i]
+            # always read every stored name and configuration index, to keep
+            # the file in the correct state
+            oldnames = [BDIO.BDIO_read_str(fb) for _ in 1:nrep[i]]
+            idc = Vector{Int32}(undef, nds[i])
+            BDIO.BDIO_read(fb, idc)
 
             str = ADerrors.get_name_from_id(ids_obs[i],ws)
-            for j in 1:_nrep
-                v[j] = j <=nrep[i] ? BDIO.BDIO_read_str(fb) : ""
-                if has_newname || j>nrep[i]
-                    v[j] = str * "_r" * string(j-1)
-                end
-            end
-            BDIO.BDIO_read(fb, idc)
-            if flag
-                if length(idc) != sum(_ivrep)
-                    idc = Vector{Int32}(undef, sum(_ivrep))
-                    isof = 1
-                    for _v  in _ivrep
-                        ieof = isof + _v -1
-                        idc[isof:ieof] .= 1:_v
-                        isof = ieof+1
+            if same_layout
+                v = has_newname ? [str * "_r" * string(j-1) for j in 1:nrep[i]] : oldnames
+                ridc = convert(Vector{Int64}, idc)
+            else
+                v = __default_repnames(ids_obs[i], ws, str, length(newvrep))
+                if !has_newname
+                    for (k, j) in enumerate(dst)
+                        v[j] = oldnames[k]
                     end
                 end
+                ridc = __repidc(newvrep)
             end
-            if (length(idc) == 1)
+            if (length(ridc) == 1)
                 ADerrors.add_repnames(convert(Int64, ids_obs[i]), ws, v, [1,2])
             else
-                ADerrors.add_repnames(convert(Int64, ids_obs[i]), ws, v, convert(Vector{Int64}, idc))
+                ADerrors.add_repnames(convert(Int64, ids_obs[i]), ws, v, ridc)
             end
             is = ie+1
         end
@@ -207,36 +213,53 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
     return ADerrors.uwreal(mean, p, d)
 end
 
+"""
+        __repidc(vrep::Vector{Int64})::Vector{Int64}
 
+Configuration index of every measurement for replicas of length `vrep`, without gaps: `1:vrep[1]`, `1:vrep[2]`, ...
+"""
+__repidc(vrep::Vector{Int64})::Vector{Int64} = vcat((collect(1:n) for n in vrep)...)
 
-ObsIO_read_uwreal(file) = ObsIO_read_uwreal(file,
+"""
+        __default_repnames(id::Int64, ws::ADerrors.wspace, str::AbstractString, n::Int64)::Vector{String}
+
+Replica names for the `n` replicas of `id`: the ones already in `ws`, if `id` has `n` replica names there, otherwise `str_r0`, `str_r1`, ...
+"""
+function __default_repnames(id::Int64, ws::ADerrors.wspace, str::AbstractString, n::Int64)::Vector{String}
+    if haskey(ws.repnam, id) && length(ws.repnam[id]) == n
+        return copy(ws.repnam[id])
+    end
+    return [str*"_r"*string(j-1) for j in 1:n]
+end
+
+ObsIO_read_uwreal(file; kw...) = ObsIO_read_uwreal(file,
                                       ADerrors.wsg,
                                       Dict{Int64,Int64}(),
                                       Dict{String,String}(),
-                                      Dict{String,Vector{Int64}}())
+                                      Dict{String,Vector{Int64}}(); kw...)
 
-ObsIO_read_uwreal(file,m::Dict{String,String}) =
+ObsIO_read_uwreal(file,m::Dict{String,String}; kw...) =
     ObsIO_read_uwreal(file,
                    ADerrors.wsg,
                    Dict{Int64,Int64}(),
                    m,
-                   Dict{String,Vector{Int64}}())
+                   Dict{String,Vector{Int64}}(); kw...)
 
-ObsIO_read_uwreal(file,m::Dict{String,Vector{Int64}}) =
+ObsIO_read_uwreal(file,m::Dict{String,Vector{Int64}}; kw...) =
     ObsIO_read_uwreal(file,
                    ADerrors.wsg,
                    Dict{Int64,Int64}(),
                    Dict{String,String}(),
-                   m)
+                   m; kw...)
 
 ObsIO_read_uwreal(file,
                mapstrids::Dict{String,String},
-               vrep::Dict{String,Vector{Int64}}) =
+               vrep::Dict{String,Vector{Int64}}; kw...) =
                    ObsIO_read_uwreal(file,
                                   ADerrors.wsg,
                                   Dict{Int64,Int64}(),
                                   mapstrids,
-                                  vrep)
+                                  vrep; kw...)
 
 
 function ObsIO_read_next(fb; size=nothing, keys=nothing, read = ADerrors.read_uwreal)
