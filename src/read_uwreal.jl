@@ -1,14 +1,14 @@
 import ADerrors, BDIO
 
 """
-        ObsIO_read_uwreal(fb,ws::ADerrors.wspace, mapsids::Dict{Int64, Int64},mapstrids::Dict{String,String},mapvrep::Dict{String,Vector{Int64}}; maprepnum::Dict{String,Vector{Int64}} = Dict{String,Vector{Int64}}())
+        ObsIO_read_uwreal(fb,ws::ADerrors.wspace, mapsids::Dict{Int64, Int64},mapstrids::Dict{String,String},mapvrep::Dict{String,Vector{Int64}}; mapsrepnum::Dict{String,Vector{Int64}} = Dict{String,Vector{Int64}}())
 
 Read a uwreal object from a bdio record. the file must be in the correct record to read the uwreal. The uwreal is added the `ws` workspace. `mapsid` maps the numeric id to a new numeric id. the new id must no exist already in `ws`.
-`mapstrids` maps the string id to a new string id. the new id must not already exists in `ws`. `mapvrep` allows to correct the montecarlo length of a given id. It accept a vector with the new montecarlo lengths, one for `Int64` for each replica. If the new length is larger that what is stored in the bdio, the the montecarlo lengh is extend addign gaps at the end of the montecarlo chain and the delta are rescaled accordingly. If the new length is shorter, a warning is printed and the last configurations are thrown to match the new length.
+`mapstrids` maps the string id to a new string id. the new id must not already exists in `ws`. The replica names stored in the record are kept, unless the string id is changed with `mapstrids`: then they are regenerated as `newid_r0`, `newid_r1`, ... (or taken from `ws`, if the new id already has replica names there), and a warning is printed if the stored names do not follow the default structure `id_r0`, `id_r1`, ... of the stored id. `mapvrep` allows to correct the montecarlo length of a given id. It accept a vector with the new montecarlo lengths, one for `Int64` for each replica. If the new length is larger that what is stored in the bdio, the the montecarlo lengh is extend addign gaps at the end of the montecarlo chain and the delta are rescaled accordingly. If the new length is shorter, a warning is printed and the last configurations are thrown to match the new length.
 
-The keyword `maprepnum` specifies, for each string id (as stored in the bdio record), which replicas of the full ensemble are used by the stored uwreal: `maprepnum[id][k]` is the replica of the full ensemble that the `k`-th replica stored in the bdio record corresponds to.
+The keyword `mapsrepnum` specifies, for each string id (as stored in the bdio record), which replicas of the full ensemble are used by the stored uwreal: `mapsrepnum[id][k]` is the replica of the full ensemble that the `k`-th replica stored in the bdio record corresponds to.
 It must have one entry for each replica stored in the record, with distinct values. The replicas of the full ensemble that are not listed are added as replicas made only of gaps.
-Since the length of every replica of the full ensemble is needed, `mapvrep[id]` must be given for every `id` in `maprepnum`, and `mapvrep[id][maprepnum[id][k]]` is the new length of the `k`-th stored replica.
+Since the length of every replica of the full ensemble is needed, `mapvrep[id]` must be given for every `id` in `mapsrepnum`, and `mapvrep[id][mapsrepnum[id][k]]` is the new length of the `k`-th stored replica.
 The names of the added replicas are taken from `ws`, if the id already has replica names there, otherwise they are generated as `id_r(j-1)`.
 
 ## example:
@@ -25,12 +25,12 @@ ObsIO_read_uwreal(fb); #same ad read
 ##  ObsIO_read_uwreal(fb, Dict(123=>459)); #  read the uwreal and the id 123 get updated to 459
 ##  ObsIO_read_uwreal(fb, Dict("temp"=>"temp1")) # the id  "temp" get updated to "temp1"
 ##  ObsIO_read_uwreal(fb, Dict("temp"=>[1100,400])) # now the replica 1 ha 100 gaps at the end, while the last 100 measurement of replica 2 are thrown
-##  ObsIO_read_uwreal(fb, Dict("temp"=>[800,1000,600]), maprepnum = Dict("temp"=>[2,3])) # the stored replicas become replicas 2 and 3 of a 3-replica ensemble, replica 1 is made only of gaps
+##  ObsIO_read_uwreal(fb, Dict("temp"=>[800,1000,600]), mapsrepnum = Dict("temp"=>[2,3])) # the stored replicas become replicas 2 and 3 of a 3-replica ensemble, replica 1 is made only of gaps
 """
 function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
                         mapstrids::Dict{String,String},
                         mapvrep::Dict{String,Vector{Int64}};
-                        maprepnum::Dict{String,Vector{Int64}} = Dict{String,Vector{Int64}}())
+                        mapsrepnum::Dict{String,Vector{Int64}} = Dict{String,Vector{Int64}}())
     mean::Float64 = let
         foo = zeros(Float64,1)
         BDIO.BDIO_read(fb,foo)
@@ -119,15 +119,15 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
         ie = is + nrep[i] - 1
         str = id2str[ids[i]]
         oldvrep = convert(Vector{Int64}, ivrep[is:ie])
-        if haskey(maprepnum, str)
+        if haskey(mapsrepnum, str)
             haskey(mapvrep, str) ||
-                error("ID: $(str). maprepnum requires mapvrep to know the length of every replica")
+                error("ID: $(str). mapsrepnum requires mapvrep to know the length of every replica")
             newvrep = mapvrep[str]
-            dst = maprepnum[str]
+            dst = mapsrepnum[str]
             length(dst) == nrep[i] ||
-                error("ID: $(str). maprepnum has $(length(dst)) entries, but the record has $(nrep[i]) replicas")
+                error("ID: $(str). mapsrepnum has $(length(dst)) entries, but the record has $(nrep[i]) replicas")
             (allunique(dst) && all(1 .<= dst .<= length(newvrep))) ||
-                error("ID: $(str). invalid maprepnum $(dst) for $(length(newvrep)) replicas")
+                error("ID: $(str). invalid mapsrepnum $(dst) for $(length(newvrep)) replicas")
         else
             newvrep = get(mapvrep, str, oldvrep)
             dst = collect(1:min(nrep[i], length(newvrep)))
@@ -181,17 +181,25 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
             same_layout = (dst == 1:nrep[i]) && (newvrep == oldvrep)
 
             ifoo = zeros(Int32,1)
-            BDIO.BDIO_read(fb, ifoo)
-            has_newname = ifoo[1] != ids_obs[i]
+            BDIO.BDIO_read(fb, ifoo) # numeric id in the writer's workspace: not used
             # always read every stored name and configuration index, to keep
             # the file in the correct state
             oldnames = [BDIO.BDIO_read_str(fb) for _ in 1:nrep[i]]
             idc = Vector{Int32}(undef, nds[i])
             BDIO.BDIO_read(fb, idc)
 
+            # the replica names are kept, unless the string id is changed with
+            # `mapstrids`. In that case they are regenerated for the new id and,
+            # if the stored ones do not follow the default structure
+            # `id_r0, id_r1, ...` of the stored id, the user is warned.
+            oldstr = id2str[ids[i]]
             str = ADerrors.get_name_from_id(ids_obs[i],ws)
+            has_newname = str != oldstr
+            if has_newname && !__is_default_repnames(oldnames, oldstr)
+                @warn "ID: $(oldstr) renamed to $(str). The stored replica names $(oldnames) do not follow the default structure $(oldstr)_r0, $(oldstr)_r1, ...: they are regenerated for $(str)"
+            end
             if same_layout
-                v = has_newname ? [str * "_r" * string(j-1) for j in 1:nrep[i]] : oldnames
+                v = has_newname ? __default_repnames(ids_obs[i], ws, str, nrep[i]) : oldnames
                 ridc = convert(Vector{Int64}, idc)
             else
                 v = __default_repnames(ids_obs[i], ws, str, length(newvrep))
@@ -221,15 +229,29 @@ Configuration index of every measurement for replicas of length `vrep`, without 
 __repidc(vrep::Vector{Int64})::Vector{Int64} = vcat((collect(1:n) for n in vrep)...)
 
 """
-        __default_repnames(id::Int64, ws::ADerrors.wspace, str::AbstractString, n::Int64)::Vector{String}
+        __default_repnames(id::Int64, ws::ADerrors.wspace, str::AbstractString, n::Integer)::Vector{String}
 
 Replica names for the `n` replicas of `id`: the ones already in `ws`, if `id` has `n` replica names there, otherwise `str_r0`, `str_r1`, ...
 """
-function __default_repnames(id::Int64, ws::ADerrors.wspace, str::AbstractString, n::Int64)::Vector{String}
+function __default_repnames(id::Int64, ws::ADerrors.wspace, str::AbstractString, n::Integer)::Vector{String}
     if haskey(ws.repnam, id) && length(ws.repnam[id]) == n
         return copy(ws.repnam[id])
     end
     return [str*"_r"*string(j-1) for j in 1:n]
+end
+
+"""
+        __is_default_repnames(names::Vector{String}, str::AbstractString)::Bool
+
+`true` if `names` follow the structure of the replica names generated by default for the id `str`: every name is `str_r` followed by a replica number.
+The replica numbers themselves (their values and order) are not checked.
+"""
+function __is_default_repnames(names::Vector{String}, str::AbstractString)::Bool
+    p = str*"_r"
+    return all(names) do n
+        rnum = chopprefix(n, p)
+        startswith(n, p) && !isempty(rnum) && all(isdigit, rnum)
+    end
 end
 
 ObsIO_read_uwreal(file; kw...) = ObsIO_read_uwreal(file,
