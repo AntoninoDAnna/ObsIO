@@ -9,7 +9,7 @@ Read a uwreal object from a bdio record. the file must be in the correct record 
 The keyword `mapsrepnum` specifies, for each string id (as stored in the bdio record), which replicas of the full ensemble are used by the stored uwreal: `mapsrepnum[id][k]` is the replica of the full ensemble that the `k`-th replica stored in the bdio record corresponds to.
 It must have one entry for each replica stored in the record, with distinct values. The replicas of the full ensemble that are not listed are added as replicas made only of gaps.
 Since the length of every replica of the full ensemble is needed, `mapvrep[id]` must be given for every `id` in `mapsrepnum`, and `mapvrep[id][mapsrepnum[id][k]]` is the new length of the `k`-th stored replica.
-The names of the added replicas are taken from `ws`, if the id already has replica names there, otherwise they are generated as `id_r(j-1)`.
+The names of the added replicas are taken from `ws`, if the id already has replica names there, otherwise they are generated as `id_r(j-1)`. Stored replica names with the default structure `id_r<n>` are replaced by the names of the new layout, while custom names follow their replica to its new position. If the resulting names are not unique, a warning is printed and they are regenerated as `id_r(j-1)`.
 
 ## example:
 
@@ -203,10 +203,18 @@ function ObsIO_read_uwreal(fb,ws::ADerrors.wspace,mapsids::Dict{Int64,Int64},
                 ridc = convert(Vector{Int64}, idc)
             else
                 v = __default_repnames(ids_obs[i], ws, str, length(newvrep))
-                if !has_newname
+                # names with the default structure only encode the old position
+                # of the replica: they are replaced by the ones of the new
+                # layout. Custom names follow their replica to the new position.
+                if !has_newname && !__is_default_repnames(oldnames, oldstr)
                     for (k, j) in enumerate(dst)
                         v[j] = oldnames[k]
                     end
+                end
+                if !allunique(v)
+                    vdef = [str*"_r"*string(j-1) for j in 1:length(newvrep)]
+                    @warn "ID: $(str). The replica names $(v) of the new layout are not unique: they are regenerated as $(vdef)"
+                    v = vdef
                 end
                 ridc = __repidc(newvrep)
             end
